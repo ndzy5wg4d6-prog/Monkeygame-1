@@ -1,0 +1,168 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monkey Game</title>
+<style>body{margin:0;background:#17301f;color:#fff;font-family:sans-serif}p{position:fixed;top:0;left:16px}</style>
+<p>Open this page in your headset, then press Enter VR.</p>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fd3e8);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446633, 2));
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 200);
+camera.position.y = 1.4;
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
+const cave = new THREE.Group(), forest = new THREE.Group();
+scene.add(cave, forest);
+function add(group, geometry, color, x, y, z, side){
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({color, side: side ?? THREE.FrontSide}));
+  mesh.position.set(x, y, z);
+  group.add(mesh);
+  return mesh;
+}
+const H = 3;
+const box = (g,w,h,d,c,x,y,z) => add(g, new THREE.BoxGeometry(w,h,d), c, x, y, z);
+const vine = (g,x,z) => add(g, new THREE.CylinderGeometry(0.04,0.04,5.5), 0x2f7d1e, x, 2.75, z);
+
+// Tutorial cave
+add(cave, new THREE.CylinderGeometry(7,7,14,12,1,true), 0x6b625a, 0, 7, 0, THREE.BackSide);
+add(cave, new THREE.CircleGeometry(7,12).rotateX(Math.PI/2), 0x3d3732, 0, 14, 0);
+box(cave, 14, 0.2, 14, 0x585048, 0, -0.1, 0);
+box(cave, 5, H, 2.5, 0x7d7267, 0, H/2, -5.75);
+vine(cave, 0, -4.3);
+const portal = add(cave, new THREE.TorusGeometry(0.7,0.1,12,32), 0xb45cff, 0, H+1, -5.8);
+portal.material.emissive.set(0x6a1fb5);
+
+// Outside
+box(forest, 40, 0.2, 40, 0x4f8a3c, 0, -0.1, 0);
+const forestVines = [[0,-3],[2,-5],[-2,-5],[0,-7]];
+for (const [x,z] of forestVines) vine(forest, x, z);
+
+let inCave = true;
+try { inCave = localStorage.getItem('tutorialDone') !== 'yes'; } catch {}
+const showArea = () => { cave.visible = inCave; forest.visible = !inCave; };
+showArea();
+
+// Voice lines
+const voice = {move:new Audio('move.mp3'), climb:new Audio('climb.mp3'), portal:new Audio('portal.mp3')};
+const said = {};
+function say(name){
+  if (said[name]) return;
+  said[name] = true;
+  Object.values(voice).forEach(v => v.pause());
+  voice[name].play().catch(() => said[name] = false);
+}
+
+// Brown monkey hands
+const R = 0.07;
+const hands = [0,1].map(i => {
+  const hand = renderer.xr.getControllerGrip(i);
+  hand.add(new THREE.Mesh(new THREE.SphereGeometry(R), new THREE.MeshLambertMaterial({color:0x7a4a24})));
+  hand.addEventListener('connected', e => hand.userData.source = e.data);
+  hand.addEventListener('disconnected', () => { hand.userData.source = null; hand.userData.anchor = null; });
+  rig.add(hand);
+  return hand;
+});
+
+const velocity = new THREE.Vector3();
+const clock = new THREE.Clock();
+let turned = false;
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const move = new THREE.Vector3();
+  let holding = 0;
+
+  rig.updateMatrixWorld(true);
+  for (const hand of hands){
+    const data = hand.userData, pad = data.source?.gamepad;
+    if (!pad) continue;
+    const p = hand.getWorldPosition(new THREE.Vector3());
+    const grip = pad.buttons[1]?.pressed;
+    const onVine = grip && p.y < 5.5 && (inCave ? [[0,-4.3]] : forestVines).some(([x,z]) => Math.hypot(p.x-x, p.z-z) < 0.15);
+
+    if (data.anchor){
+      const letGo = data.vine ? !grip : p.y > data.anchor.y + 0.03;
+      if (letGo) data.anchor = null;
+    }
+    const floor = inCave && p.z < -4.5 && Math.abs(p.x) < 2.5 && p.y > H-0.3 ? H : 0;
+    if (!data.anchor && (onVine || p.y <= floor + R)){
+      data.vine = onVine;
+      data.anchor = p.clone();
+      if (!onVine) data.anchor.y = floor + R;
+    }
+    if (data.anchor){
+      move.add(data.anchor.clone().sub(p));
+      holding++;
+    }
+
+    // Right stick turns the view. Left stick does nothing.
+    if (data.source.handedness === 'right'){
+      const x = pad.axes[2] || 0;
+      if (Math.abs(x) > 0.7 && !turned){
+        const angle = -Math.sign(x) * Math.PI/6;
+        const head = camera.getWorldPosition(new THREE.Vector3());
+        rig.position.sub(head).applyAxisAngle(THREE.Object3D.DEFAULT_UP, angle).add(head);
+        rig.rotation.y += angle;
+        for (const h of hands) h.userData.anchor = null;
+        turned = true;
+      }
+      if (Math.abs(x) < 0.3) turned = false;
+    }
+  }
+
+  if (holding){
+    move.divideScalar(holding);
+    rig.position.add(move);
+    velocity.copy(move).divideScalar(dt).clampLength(0, 6);
+  } else {
+    velocity.y -= 9.8 * dt;
+    rig.position.addScaledVector(velocity, dt);
+  }
+  if (rig.position.y <= 0){
+    rig.position.y = 0;
+    velocity.set(0, 0, 0);
+  }
+  if (inCave && renderer.xr.isPresenting){
+    rig.updateMatrixWorld(true);
+    const head = camera.getWorldPosition(new THREE.Vector3());
+    // Cave walls
+    const r = Math.hypot(head.x, head.z);
+    if (r > 6.7){
+      rig.position.x -= head.x * (1 - 6.7/r);
+      rig.position.z -= head.z * (1 - 6.7/r);
+    }
+    // Ledge: land on top, or bump into its side
+    if (head.z < -4.5 && Math.abs(head.x) < 2.5){
+      if (rig.position.y > H - 0.4){
+        if (rig.position.y <= H && velocity.y <= 0){ rig.position.y = H; velocity.set(0,0,0); }
+      } else rig.position.z += -4.5 - head.z;
+    }
+    say('move');
+    if (head.z < -2) say('climb');
+    if (rig.position.y >= H - 0.2 && head.z < -4.5){
+      say('portal');
+      if (Math.hypot(head.x, head.z + 5.8) < 0.7){
+        inCave = false;
+        try { localStorage.setItem('tutorialDone', 'yes'); } catch {}
+        showArea();
+        rig.position.set(0, 0, 0);
+        velocity.set(0, 0, 0);
+        for (const h of hands) h.userData.anchor = null;
+      }
+    }
+  }
+  renderer.render(scene, camera);
+});
+</script>
